@@ -54,9 +54,8 @@ if ($installed) {
     view('errors/setup', ['title' => 'Instalação', '_layout' => 'layouts/guest.php']);
     exit;
 }
-Session::start();
-
 try {
+    Session::start();
     $router = new Router();
     require base_path('src/Http/routes.php');
     register_routes($router);
