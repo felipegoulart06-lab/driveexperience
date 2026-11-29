@@ -13,6 +13,7 @@ final class Connection
     private static ?PDO $pdo = null;
     private static string $driver = 'sqlite';
     private static int $depth = 0;
+    private static bool $unavailable = false;
 
     public static function driver(): string
     {
@@ -20,16 +21,37 @@ final class Connection
         return self::$driver;
     }
 
+    public static function reachable(): bool
+    {
+        if (self::$pdo instanceof PDO) {
+            return true;
+        }
+        if (self::$unavailable) {
+            return false;
+        }
+        try {
+            self::pdo();
+            return true;
+        } catch (\Throwable) {
+            self::$unavailable = true;
+            return false;
+        }
+    }
+
     public static function pdo(): PDO
     {
         if (self::$pdo instanceof PDO) {
             return self::$pdo;
+        }
+        if (self::$unavailable) {
+            throw new RuntimeException('Não foi possível conectar ao banco de dados. Verifique as variáveis DB_*.');
         }
         $driver = env('DB_DRIVER', 'sqlite') ?? 'sqlite';
         if (!in_array($driver, ['sqlite', 'mysql', 'pgsql'], true)) {
             throw new RuntimeException('DB_DRIVER deve ser sqlite, mysql ou pgsql.');
         }
         if ($driver === 'sqlite' && getenv('VERCEL')) {
+            self::$unavailable = true;
             throw new RuntimeException('Na Vercel o banco precisa ser MySQL ou PostgreSQL externo. O sistema de arquivos da função é somente leitura e não guarda dados.');
         }
         try {
@@ -62,7 +84,7 @@ final class Connection
                 }
                 $ssl = env('DB_SSLMODE', 'require') ?: 'require';
                 $dsn = sprintf(
-                    'pgsql:host=%s;port=%s;dbname=%s;sslmode=%s;connect_timeout=5',
+                    'pgsql:host=%s;port=%s;dbname=%s;sslmode=%s;connect_timeout=2',
                     $host,
                     $port,
                     $database,
@@ -96,6 +118,7 @@ final class Connection
                 $pdo->exec("SET time_zone = '-03:00'");
             }
         } catch (PDOException $exception) {
+            self::$unavailable = true;
             error_log('Falha de conexão com o banco. SQLSTATE ' . $exception->getCode());
             throw new RuntimeException('Não foi possível conectar ao banco de dados. Verifique as variáveis DB_*.');
         }

@@ -48,14 +48,13 @@ try {
     exit;
 }
 
-if (!$installed && !in_array($request->path(), ['/instalar', '/health'], true)) {
+if ($installed) {
+    Schema::ensure();
+} elseif (\App\Database\Connection::reachable() && !in_array($request->path(), ['/instalar', '/health'], true)) {
     view('errors/setup', ['title' => 'Instalação', '_layout' => 'layouts/guest.php']);
     exit;
 }
-if ($installed) {
-    Schema::ensure();
-    Session::start();
-}
+Session::start();
 
 try {
     $router = new Router();

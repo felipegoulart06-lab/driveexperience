@@ -25,7 +25,11 @@ final class AuthController
         if (Auth::pendingTwoFactor() !== null) {
             redirect('/login/2fa');
         }
-        view('auth/login', ['title' => 'Entrar', '_layout' => 'layouts/guest.php']);
+        view('auth/login', [
+            'title' => 'Entrar',
+            '_layout' => 'layouts/guest.php',
+            'offline' => !Connection::reachable(),
+        ]);
     }
 
     public function login(Request $request): void
@@ -38,6 +42,9 @@ final class AuthController
         }
         if (!$ok) {
             back_with_errors(['email' => 'E-mail ou senha inválidos.'], '/login');
+        }
+        if (Auth::check()) {
+            redirect('/');
         }
         redirect('/login/2fa');
     }

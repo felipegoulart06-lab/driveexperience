@@ -9,12 +9,19 @@ use App\Database\Connection;
 final class Session
 {
     private static bool $started = false;
+    private static bool $offline = false;
     private static array $data = [];
     private static ?string $id = null;
 
     public static function start(): void
     {
         if (self::$started) {
+            return;
+        }
+        if (!Connection::reachable()) {
+            self::$offline = true;
+            self::openOffline();
+            self::$started = true;
             return;
         }
         $cookie = (string) ($_COOKIE['dx_session'] ?? '');
@@ -35,6 +42,13 @@ final class Session
 
     public static function regenerate(): void
     {
+        if (self::$offline || !Connection::reachable()) {
+            self::$offline = true;
+            self::$id = bin2hex(random_bytes(16));
+            self::writeOffline();
+            self::$started = true;
+            return;
+        }
         $previous = self::$id;
         self::$id = bin2hex(random_bytes(32));
         self::$data = self::$data;
@@ -93,6 +107,13 @@ final class Session
 
     public static function destroy(): void
     {
+        if (self::$offline) {
+            self::$data = [];
+            self::$id = null;
+            self::$started = false;
+            self::cookie('', -3600);
+            return;
+        }
         if (self::$id !== null) {
             Connection::run('DELETE FROM sessions WHERE id = ?', [self::$id]);
         }
@@ -109,6 +130,10 @@ final class Session
 
     private static function persist(): void
     {
+        if (self::$offline) {
+            self::writeOffline();
+            return;
+        }
         if (self::$id === null) {
             return;
         }
@@ -165,6 +190,60 @@ final class Session
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
+    }
+
+    private static function openOffline(): void
+    {
+        $data = self::unseal((string) ($_COOKIE['dx_session'] ?? ''));
+        if ($data === null) {
+            self::$id = bin2hex(random_bytes(16));
+            self::$data = [];
+            self::writeOffline();
+            return;
+        }
+        self::$id = (string) ($data['_id'] ?? bin2hex(random_bytes(16)));
+        unset($data['_id'], $data['_exp']);
+        self::$data = $data;
+    }
+
+    private static function writeOffline(): void
+    {
+        $payload = self::$data;
+        $payload['_id'] = self::$id;
+        $payload['_exp'] = time() + (8 * 3600);
+        self::cookie(self::seal($payload));
+    }
+
+    private static function seal(array $payload): string
+    {
+        $body = rtrim(strtr(base64_encode((string) json_encode($payload, JSON_UNESCAPED_UNICODE)), '+/', '-_'), '=');
+        return 's1.' . $body . '.' . hash_hmac('sha256', $body, self::secret());
+    }
+
+    private static function unseal(string $value): ?array
+    {
+        $parts = explode('.', $value, 3);
+        if (count($parts) !== 3 || $parts[0] !== 's1' || $parts[1] === '' || $parts[2] === '') {
+            return null;
+        }
+        if (!hash_equals(hash_hmac('sha256', $parts[1], self::secret()), $parts[2])) {
+            return null;
+        }
+        $json = base64_decode(strtr($parts[1], '-_', '+/'), true);
+        $data = is_string($json) ? json_decode($json, true) : null;
+        if (!is_array($data) || (int) ($data['_exp'] ?? 0) < time()) {
+            return null;
+        }
+        return $data;
+    }
+
+    private static function secret(): string
+    {
+        $key = (string) env('APP_KEY', '');
+        if (strlen($key) < 32) {
+            throw new \RuntimeException('APP_KEY ausente ou curta demais.');
+        }
+        return hash('sha256', 'dx-session|' . $key, true);
     }
 
     private static function tableReady(): bool
