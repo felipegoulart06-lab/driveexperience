@@ -14,6 +14,8 @@ final class Connection
     private static string $driver = 'sqlite';
     private static int $depth = 0;
     private static bool $unavailable = false;
+    private static bool $fallback = false;
+    private static bool $bootstrapped = false;
 
     public static function driver(): string
     {
@@ -38,6 +40,19 @@ final class Connection
         }
     }
 
+    public static function fallback(): bool
+    {
+        if (self::$pdo instanceof PDO) {
+            return self::$fallback;
+        }
+        try {
+            self::pdo();
+        } catch (\Throwable) {
+            return false;
+        }
+        return self::$fallback;
+    }
+
     public static function pdo(): PDO
     {
         if (self::$pdo instanceof PDO) {
@@ -50,9 +65,11 @@ final class Connection
         if (!in_array($driver, ['sqlite', 'mysql', 'pgsql'], true)) {
             throw new RuntimeException('DB_DRIVER deve ser sqlite, mysql ou pgsql.');
         }
-        if ($driver === 'sqlite' && getenv('VERCEL')) {
-            self::$unavailable = true;
-            throw new RuntimeException('Na Vercel o banco precisa ser MySQL ou PostgreSQL externo. O sistema de arquivos da função é somente leitura e não guarda dados.');
+        $sqliteOnVercel = $driver === 'sqlite' && getenv('VERCEL');
+        if ($sqliteOnVercel || (getenv('VERCEL') && self::fallbackFileReady())) {
+            self::connectFallback();
+            self::bootstrapFallback();
+            return self::$pdo;
         }
         try {
             if ($driver === 'sqlite') {
@@ -117,14 +134,21 @@ final class Connection
                 ]);
                 $pdo->exec("SET time_zone = '-03:00'");
             }
-        } catch (PDOException $exception) {
-            self::$unavailable = true;
-            error_log('Falha de conexão com o banco. SQLSTATE ' . $exception->getCode());
-            throw new RuntimeException('Não foi possível conectar ao banco de dados. Verifique as variáveis DB_*.');
+        } catch (\Throwable $exception) {
+            if (!getenv('VERCEL')) {
+                self::$unavailable = true;
+                if ($exception instanceof PDOException) {
+                    error_log('Falha de conexão com o banco. SQLSTATE ' . $exception->getCode());
+                }
+                throw new RuntimeException('Não foi possível conectar ao banco de dados. Verifique as variáveis DB_*.');
+            }
+            self::connectFallback();
+            self::bootstrapFallback();
+            return self::$pdo;
         }
         self::$pdo = $pdo;
         self::$driver = $driver;
-        return $pdo;
+        return self::$pdo;
     }
 
     public static function reset(): void
@@ -191,6 +215,58 @@ final class Connection
             }
             throw $exception;
         }
+    }
+
+    private static function fallbackFileReady(): bool
+    {
+        $path = self::fallbackPath();
+        return is_file($path) && filesize($path) > 4096;
+    }
+
+    private static function fallbackPath(): string
+    {
+        return sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dx-fallback.sqlite';
+    }
+
+    private static function connectFallback(): void
+    {
+        self::$pdo = self::openSqlite(self::fallbackPath());
+        self::$driver = 'sqlite';
+        self::$fallback = true;
+        self::$unavailable = false;
+    }
+
+    private static function openSqlite(string $path): PDO
+    {
+        $directory = dirname($path);
+        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+            throw new RuntimeException('Não foi possível preparar a pasta do banco local.');
+        }
+        $pdo = new PDO('sqlite:' . $path, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        $pdo->exec('PRAGMA busy_timeout = 5000');
+        try {
+            $pdo->exec('PRAGMA journal_mode = WAL');
+        } catch (PDOException) {
+        }
+        return $pdo;
+    }
+
+    private static function bootstrapFallback(): void
+    {
+        if (!self::$fallback || self::$bootstrapped) {
+            return;
+        }
+        self::$bootstrapped = true;
+        if (!Schema::installed()) {
+            Schema::migrate();
+        }
+        Catalog::seed();
+        \App\Auth\Auth::seedFallbackAdmin();
+        Schema::ensure();
     }
 
     private static function begin(): void

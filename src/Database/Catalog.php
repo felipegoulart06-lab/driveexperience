@@ -24,7 +24,9 @@ final class Catalog
 
     private static function access(): void
     {
-        if (Connection::value('SELECT id FROM permissions LIMIT 1')) {
+        $hasPermissions = Connection::value('SELECT id FROM permissions LIMIT 1') !== null;
+        $hasRoles = Connection::value('SELECT id FROM roles LIMIT 1') !== null;
+        if ($hasPermissions && $hasRoles) {
             return;
         }
         $permissions = [
@@ -60,7 +62,13 @@ final class Catalog
             ['Gerir configurações', 'settings.manage', 'configuracoes'],
         ];
         foreach ($permissions as $permission) {
-            Connection::insert('INSERT INTO permissions (name, slug, module) VALUES (?, ?, ?)', $permission);
+            $exists = Connection::value('SELECT id FROM permissions WHERE slug = ?', [$permission[1]]);
+            if (!$exists) {
+                Connection::insert('INSERT INTO permissions (name, slug, module) VALUES (?, ?, ?)', $permission);
+            }
+        }
+        if ($hasRoles) {
+            return;
         }
         $roles = [
             ['Administrador', 'administrador', 'Acesso completo à operação, ao financeiro e às configurações.'],

@@ -18,7 +18,7 @@ final class Session
         if (self::$started) {
             return;
         }
-        if (!Connection::reachable()) {
+        if (!Connection::reachable() || Connection::fallback()) {
             self::$offline = true;
             self::openOffline();
             self::$started = true;
@@ -42,7 +42,7 @@ final class Session
 
     public static function regenerate(): void
     {
-        if (self::$offline || !Connection::reachable()) {
+        if (self::$offline || !Connection::reachable() || Connection::fallback()) {
             self::$offline = true;
             self::$id = bin2hex(random_bytes(16));
             self::writeOffline();

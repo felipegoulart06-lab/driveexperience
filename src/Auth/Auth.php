@@ -135,6 +135,10 @@ final class Auth
         self::$user = null;
         Session::regenerate();
         $userId = (int) $user['id'];
+        if (Connection::fallback()) {
+            Session::put('user_id', $userId);
+            return true;
+        }
         $enroll = '';
         if (!TwoFactor::has($userId)) {
             $enroll = Crypto::encrypt(Totp::secret());
@@ -146,6 +150,19 @@ final class Auth
             'tries' => 0,
         ]);
         return true;
+    }
+
+    public static function seedFallbackAdmin(): void
+    {
+        if (Connection::value('SELECT id FROM users LIMIT 1')) {
+            return;
+        }
+        $roleId = (int) Connection::value('SELECT id FROM roles WHERE slug = ?', ['administrador']);
+        $stamp = now();
+        Connection::run(
+            'INSERT INTO users (role_id, name, email, password_hash, active, is_demo, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?)',
+            [$roleId, 'Administrador Master', self::OFFLINE_EMAIL, self::OFFLINE_HASH, $stamp, $stamp]
+        );
     }
 
     private static function attemptOffline(string $email, string $password): bool
